@@ -137,7 +137,7 @@ ring.update_weight(&resource, new_weight);
 
 ### ConsistentRing Specific
 
-**Routing compatibility:** Lookups above the highest replica now wrap to the lowest replica. Replica positions also now hash `id:index` instead of concatenating the ID and index. This can reassign keys throughout the ring, not just at wraparound. Coordinate upgrades across clients that share a ring, and plan to migrate persistent shards or repopulate caches. Rendezvous placement is unaffected.
+Each replica sits at the hash of `id:index`. A key belongs to the first replica at or after its own hash, and a key past the highest replica wraps to the lowest.
 
 ```rust
 // Create with custom replica count (default is 4; zero panics)
@@ -149,7 +149,7 @@ let replicas = ring.replica_count();
 
 ### RendezvousRing Specific
 
-Weights must be finite and greater than zero. `add_weighted` now returns a `Result`, like `update_weight`; both return `LightCycleError::InvalidWeight` without changing the ring for an invalid weight. To take a node out of rotation, remove it instead of assigning zero weight.
+Weights must be finite and greater than zero. `add_weighted` and `update_weight` return `LightCycleError::InvalidWeight` for anything else and leave the ring unchanged. To take a node out of rotation, remove it instead of assigning zero weight.
 
 ```rust
 // Get current weight of a resource
@@ -183,6 +183,10 @@ lightcycle = { version = "0.2", default-features = false, features = ["hash-xxha
 
 # Other options: hash-metrohash, hash-rapidhash, hash-blake3
 ```
+
+## Routing compatibility
+
+Clients that share a ring must agree on where every key lives. Routing depends on the crate version and on the hash function, so run the same of both everywhere. [CHANGELOG.md](CHANGELOG.md) lists every release that changes routing; upgrade clients together across one of those, and plan to migrate persistent shards or repopulate caches.
 
 ## Performance
 
