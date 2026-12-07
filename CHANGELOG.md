@@ -8,7 +8,7 @@ Clients that share a ring must agree on where every key lives. When a release li
 
 - `ConsistentRing` lookups above the highest replica wrap to the lowest replica. They used to go to the owner of the highest replica.
 - `ConsistentRing` replica positions hash `id:index`. They used to hash the ID and the index run together, so `cache-1` replica 10 and `cache-11` replica 0 shared a position. This reassigns keys throughout the ring, not only at wraparound.
-- `RendezvousRing` placement is unchanged, except in rings whose weights were small or large enough to hit the scoring bug listed under Fixed.
+- `RendezvousRing` hashes the key and the node ID with a separator byte between them. They used to be run together, so key `ab` on node `c` and key `a` on node `bc` hashed the same bytes. This reassigns keys throughout the ring.
 
 ### Breaking API changes
 

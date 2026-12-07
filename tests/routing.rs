@@ -82,35 +82,35 @@ macro_rules! routing_golden {
 routing_golden!(
     murmur3_routing, "hash-murmur3", Murmur3Hasher,
     consistent: "n6 n10 n10 n6 n7 n11 n10 n3 n0 n7 n2 n10 n0 n1 n11 n0",
-    rendezvous: "n2 n1 n0 n2 n2 n4 n2 n2 n5 n2 n2 n2 n5 n1 n2 n2"
+    rendezvous: "n1 n2 n2 n1 n5 n2 n5 n5 n1 n2 n0 n5 n1 n1 n5 n5"
 );
 
 routing_golden!(
     xxhash_routing, "hash-xxhash", XXHasher,
     consistent: "n7 n4 n6 n11 n4 n2 n10 n8 n0 n8 n10 n0 n3 n5 n11 n1",
-    rendezvous: "n2 n0 n2 n5 n0 n5 n1 n1 n2 n2 n5 n3 n0 n4 n5 n0"
+    rendezvous: "n0 n2 n4 n1 n2 n5 n3 n2 n5 n1 n5 n4 n0 n2 n1 n5"
 );
 
 routing_golden!(
     rapidhash_fast_routing, "hash-rapidhash", RapidHashFastHasher,
     consistent: "n4 n1 n2 n2 n9 n2 n6 n0 n6 n0 n1 n8 n7 n4 n1 n5",
-    rendezvous: "n1 n5 n2 n2 n0 n5 n1 n5 n0 n1 n5 n4 n1 n4 n2 n4"
+    rendezvous: "n1 n2 n1 n1 n5 n5 n4 n0 n2 n2 n5 n5 n1 n4 n2 n0"
 );
 
 routing_golden!(
     rapidhash_quality_routing, "hash-rapidhash", RapidHashQualityHasher,
     consistent: "n1 n10 n6 n9 n11 n7 n2 n11 n6 n6 n3 n11 n8 n6 n8 n8",
-    rendezvous: "n3 n1 n1 n4 n4 n2 n1 n3 n2 n5 n3 n1 n5 n0 n5 n3"
+    rendezvous: "n2 n1 n2 n2 n2 n2 n2 n5 n2 n5 n2 n5 n4 n2 n4 n1"
 );
 
 routing_golden!(
     metrohash_routing, "hash-metrohash", MetroHasher,
     consistent: "n8 n4 n1 n4 n11 n4 n5 n6 n4 n4 n4 n8 n6 n10 n9 n7",
-    rendezvous: "n2 n2 n4 n5 n5 n2 n2 n3 n2 n1 n0 n0 n0 n2 n5 n1"
+    rendezvous: "n4 n2 n2 n1 n5 n1 n4 n4 n2 n5 n2 n1 n5 n4 n2 n1"
 );
 
 routing_golden!(
     blake3_routing, "hash-blake3", Blake3Hasher,
     consistent: "n4 n8 n7 n5 n8 n2 n2 n1 n3 n7 n8 n3 n6 n10 n8 n5",
-    rendezvous: "n5 n1 n5 n2 n0 n2 n2 n0 n2 n2 n1 n1 n5 n0 n5 n0"
+    rendezvous: "n1 n1 n0 n1 n2 n5 n5 n5 n2 n1 n4 n1 n2 n2 n2 n4"
 );

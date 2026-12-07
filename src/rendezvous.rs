@@ -10,6 +10,10 @@
 use crate::hashes::{ConsistentHasher, DefaultHasher};
 use crate::{EndOfLine, HasId, HashRing, validate_weight};
 
+/// Sits between the key and the node ID in the bytes we hash. No UTF-8 string contains 0xFF,
+/// so two different (key, node) pairs never hash the same bytes.
+const KEY_NODE_SEPARATOR: u8 = 0xFF;
+
 /// A rendezvous hash ring implementation with support for weighted nodes.
 #[derive(Debug)]
 pub struct RendezvousRing<H = DefaultHasher>
@@ -53,9 +57,14 @@ where
     fn locate(&self, id: &str) -> Option<&Self::Resource> {
         let mut best: Option<(f64, &Self::Resource)> = None;
 
+        let mut hashed = id.as_bytes().to_vec();
+        hashed.push(KEY_NODE_SEPARATOR);
+        let prefix_len = hashed.len();
+
         for (resource, weight) in &self.resources {
-            let combined_key = format!("{}{}", id, resource.id());
-            let hash_value = self.algorithm.hash(combined_key.as_bytes());
+            hashed.truncate(prefix_len);
+            hashed.extend_from_slice(resource.id().as_bytes());
+            let hash_value = self.algorithm.hash(&hashed);
 
             // Weighted rendezvous ranks nodes by hash^(1/weight) for a hash normalized to [0, 1].
             // We compare the logarithm of that instead. It ranks the same way, but the power
@@ -163,9 +172,28 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::sync::LazyLock;
+    use std::sync::{Arc, LazyLock, Mutex};
 
     use super::*;
+
+    /// Remembers every input it is asked to hash.
+    #[derive(Clone, Default)]
+    struct RecordingHasher(Arc<Mutex<Vec<Vec<u8>>>>);
+
+    impl ConsistentHasher for RecordingHasher {
+        fn new() -> Self {
+            Self::default()
+        }
+
+        fn hash(&self, bytes: &[u8]) -> u64 {
+            self.0.lock().expect("poisoned mutex").push(bytes.to_vec());
+            1
+        }
+
+        fn name(&self) -> &'static str {
+            "recording"
+        }
+    }
 
     #[derive(Debug, Clone)]
     struct MockResource {
@@ -337,6 +365,29 @@ mod tests {
 
         // Heavy should get significantly more keys
         assert!(heavy_count > light_count * 5);
+    }
+
+    #[test]
+    fn key_and_node_id_do_not_run_together() {
+        let hasher = RecordingHasher::default();
+        let mut ring = RendezvousRing::new_with_hasher(hasher.clone());
+        for name in ["c", "bc"] {
+            ring.add(Box::new(MockResource { name: name.into() }));
+        }
+        ring.locate("ab");
+        ring.locate("a");
+
+        // Run together, the first and last of these would both be `abc`.
+        let hashed = hasher.0.lock().expect("poisoned mutex");
+        assert_eq!(
+            *hashed,
+            [
+                b"ab\xFFc".to_vec(),
+                b"ab\xFFbc".to_vec(),
+                b"a\xFFc".to_vec(),
+                b"a\xFFbc".to_vec()
+            ]
+        );
     }
 
     #[test]
