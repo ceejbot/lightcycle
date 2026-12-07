@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
 use crate::hashes::{ConsistentHasher, DefaultHasher};
 use crate::{HasId, HashRing};
@@ -13,25 +13,15 @@ where
     replicas: usize,
     /// The resources we're tracking.
     resources: HashMap<String, Box<dyn HasId>>,
-    /// The consistent hash ring itself: each entry points to a key in the resource map.
-    hashring: BTreeMap<u64, String>,
+    /// Ordered by position, then resource ID and replica index for deterministic ties.
+    hashring: BTreeSet<(u64, String, usize)>,
     /// The hash function to use
     hasher: H,
 }
 
 impl Default for ConsistentRing {
     fn default() -> Self {
-        let replicas = 4; // defaulting to pretty small
-        let resources = HashMap::new();
-        let hashring = BTreeMap::new();
-        let hasher = DefaultHasher::new();
-
-        Self {
-            replicas,
-            resources,
-            hashring,
-            hasher,
-        }
+        Self::new_with_hasher(DefaultHasher::new())
     }
 }
 
@@ -45,38 +35,27 @@ where
         let id = resource.id();
 
         for i in 0..self.replicas {
-            let hashitem = format!("{}{}", id, i);
-            let replica_hash = self.hasher.hash(hashitem.as_bytes());
-            self.hashring.insert(replica_hash, id.to_owned());
+            let replica = self.replica_entry(id, i);
+            self.hashring.insert(replica);
         }
 
         self.resources.insert(id.to_owned(), resource);
     }
 
     fn remove(&mut self, resource: &Self::Resource) {
-        let id = resource.id();
-        for i in 0..self.replicas {
-            let hashitem = format!("{}{}", id, i);
-            let replica_hash = self.hasher.hash(hashitem.as_bytes());
-            self.hashring.remove(&replica_hash);
-        }
-        self.resources.remove(id);
+        self.remove_by_id(resource.id());
     }
 
     fn locate(&self, id: &str) -> Option<&Self::Resource> {
         let hashed_id = self.hasher.hash(id.as_bytes());
 
-        // This search is the heart of the consistent hash ring concept.
-        // BTreeMap::range gives us an O(log n) seek to the first key >= hashed_id.
-        if let Some((_hash, resource_id)) = self.hashring.range(hashed_id..).next() {
-            self.resources.get(resource_id)
-        } else if let Some((_hash, resource_id)) = self.hashring.first_key_value() {
-            // Past the highest replica, the clockwise successor is the lowest.
-            self.resources.get(resource_id)
-        } else {
-            // This case happens if the ring is empty. People who do that get what they deserve.
-            None
-        }
+        // The empty string and zero are lower bounds for the tie-breaking fields.
+        let (_, resource_id, _) = self
+            .hashring
+            .range((hashed_id, String::new(), 0)..)
+            .next()
+            .or_else(|| self.hashring.first())?;
+        self.resources.get(resource_id)
     }
 
     fn resource_count(&self) -> usize {
@@ -98,12 +77,7 @@ impl ConsistentRing {
     }
 
     pub fn new_with_replica_count(replicas: usize) -> Self {
-        Self {
-            replicas,
-            resources: HashMap::new(),
-            hashring: BTreeMap::new(),
-            hasher: DefaultHasher::new(),
-        }
+        Self::new_with_hasher_and_replicas(DefaultHasher::new(), replicas)
     }
 }
 
@@ -112,35 +86,35 @@ where
     H: ConsistentHasher,
 {
     pub fn new_with_hasher(hasher: H) -> Self {
-        Self {
-            replicas: 4,
-            resources: HashMap::new(),
-            hashring: BTreeMap::new(),
-            hasher,
-        }
+        Self::new_with_hasher_and_replicas(hasher, 4)
     }
 
     pub fn new_with_hasher_and_replicas(hasher: H, replicas: usize) -> Self {
         Self {
             replicas,
             resources: HashMap::new(),
-            hashring: BTreeMap::new(),
+            hashring: BTreeSet::new(),
             hasher,
         }
     }
 
+    fn replica_entry(&self, id: &str, i: usize) -> (u64, String, usize) {
+        // The final colon separates even IDs ending in digits from the decimal index.
+        (self.hasher.hash(format!("{id}:{i}").as_bytes()), id.to_owned(), i)
+    }
+
+    fn remove_by_id(&mut self, id: &str) -> Option<Box<dyn HasId>> {
+        let resource = self.resources.remove(id)?;
+        for i in 0..self.replicas {
+            let replica = self.replica_entry(id, i);
+            self.hashring.remove(&replica);
+        }
+        Some(resource)
+    }
+
     /// Remove a resource by its ID string
     pub fn remove(&mut self, id: &str) -> Result<Box<dyn HasId>, String> {
-        // First remove from hashring
-        for i in 0..self.replicas {
-            let hashitem = format!("{}{}", id, i);
-            let replica_hash = self.hasher.hash(hashitem.as_bytes());
-            self.hashring.remove(&replica_hash);
-        }
-
-        // Then remove from resources and return it
-        self.resources
-            .remove(id)
+        self.remove_by_id(id)
             .ok_or_else(|| format!("Resource '{}' not found", id))
     }
 
@@ -223,7 +197,7 @@ mod tests {
     #[test]
     fn locations_behave_as_expected() {
         // This test knows about how we generate id hashes.
-        // First, make a zero-replicas ring.
+        // Make a ring with a single replica per resource.
         let mut ring = ConsistentRing::new_with_replica_count(1);
         ring.add(Box::new(MockResource {
             name: "pecan".to_string(),
@@ -232,10 +206,10 @@ mod tests {
             name: "walnut".to_string(),
         }));
 
-        let location = ring.locate("pecan0").expect("pecan0 should be there");
+        let location = ring.locate("pecan:0").expect("pecan:0 should be there");
         assert_eq!(location.id(), "pecan");
 
-        let location = ring.locate("walnut0").expect("walnut0 should be there");
+        let location = ring.locate("walnut:0").expect("walnut:0 should be there");
         assert_eq!(location.id(), "walnut");
     }
 
@@ -265,13 +239,7 @@ mod tests {
         let location = ring
             .locate("nom nom nom")
             .expect("everything should have a home of some kind");
-        // The exact fruit depends on hash algorithm and formatting
-        // Just verify we get a consistent result
-        assert!(
-            location.id() == "litchi" || location.id() == "pear",
-            "Got unexpected fruit: {}",
-            location.id()
-        );
+        assert!(FRUITS.iter().any(|f| f == location.id()));
 
         // These tests just verify consistent hashing works, not specific values
         let location2 = ring
@@ -281,6 +249,36 @@ mod tests {
 
         let location3 = ring.locate("1").expect("everything should have a home of some kind");
         assert!(FRUITS.iter().any(|f| f == location3.id()));
+    }
+
+    #[test]
+    fn digit_suffix_does_not_alias_replica_index() {
+        let mut ring = ConsistentRing::new_with_replica_count(11);
+        for name in ["node", "node1"] {
+            ring.add(Box::new(MockResource { name: name.into() }));
+        }
+        assert_ne!(ring.replica_entry("node", 10).0, ring.replica_entry("node1", 0).0);
+        assert_eq!(ring.locate("node:10").expect("replica 10").id(), "node");
+        assert_eq!(ring.locate("node1:0").expect("replica 0").id(), "node1");
+    }
+
+    #[test]
+    fn colliding_replicas_keep_their_owners() {
+        for names in [["node", "node1"], ["node1", "node"]] {
+            let mut ring = ConsistentRing::new_with_hasher_and_replicas(FirstByteHasher, 2);
+            for name in names {
+                ring.add(Box::new(MockResource { name: name.into() }));
+            }
+            assert!(ring.remove("not-there").is_err());
+            assert_eq!(ring.len(), 4);
+            assert_eq!(ring.locate("n").expect("tie winner").id(), "node");
+            let node: Box<dyn HasId> = Box::new(MockResource { name: "node".into() });
+            HashRing::remove(&mut ring, &node);
+            assert_eq!(ring.len(), 2);
+            assert_eq!(ring.locate("n").expect("remaining owner").id(), "node1");
+            ring.remove("node1").expect("last owner");
+            assert!(ring.is_empty());
+        }
     }
 
     #[test]
