@@ -70,8 +70,8 @@ where
         // BTreeMap::range gives us an O(log n) seek to the first key >= hashed_id.
         if let Some((_hash, resource_id)) = self.hashring.range(hashed_id..).next() {
             self.resources.get(resource_id)
-        } else if let Some((_hash, resource_id)) = self.hashring.last_key_value() {
-            // We're past the end, so we take the last node.
+        } else if let Some((_hash, resource_id)) = self.hashring.first_key_value() {
+            // Past the highest replica, the clockwise successor is the lowest.
             self.resources.get(resource_id)
         } else {
             // This case happens if the ring is empty. People who do that get what they deserve.
@@ -190,6 +190,34 @@ mod tests {
         }
 
         result
+    }
+
+    #[derive(Clone)]
+    struct FirstByteHasher;
+
+    impl ConsistentHasher for FirstByteHasher {
+        fn new() -> Self {
+            Self
+        }
+
+        fn hash(&self, bytes: &[u8]) -> u64 {
+            u64::from(bytes[0])
+        }
+
+        fn name(&self) -> &'static str {
+            "first-byte"
+        }
+    }
+
+    #[test]
+    fn lookup_uses_clockwise_successor_including_wraparound() {
+        let mut ring = ConsistentRing::new_with_hasher_and_replicas(FirstByteHasher, 1);
+        for name in ["b", "d"] {
+            ring.add(Box::new(MockResource { name: name.into() }));
+        }
+        for (key, expected) in [("a", "b"), ("b", "b"), ("c", "d"), ("d", "d"), ("e", "b")] {
+            assert_eq!(ring.locate(key).expect("nonempty ring").id(), expected);
+        }
     }
 
     #[test]

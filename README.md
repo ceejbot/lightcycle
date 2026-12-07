@@ -137,6 +137,8 @@ ring.update_weight(&resource, new_weight);
 
 ### ConsistentRing Specific
 
+**Routing compatibility:** Lookups above the highest replica now wrap to the lowest replica. When upgrading from the old behavior, those keys can change owners; coordinate upgrades across clients that share a ring.
+
 ```rust
 // Create with custom replica count (default is 4)
 let ring = ConsistentRing::new_with_replica_count(100);
