@@ -122,7 +122,7 @@ let mut ring = ConsistentRing::new();  // or RendezvousRing::new()
 // Add resources
 ring.add(Box::new(resource));
 
-// Add with weight (RendezvousRing only, ConsistentRing ignores weight)
+// Add with weight (RendezvousRing uses it; ConsistentRing checks it, then ignores it)
 ring.add_weighted(Box::new(resource), weight)?;
 
 // Find resource for a key

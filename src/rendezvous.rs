@@ -6,7 +6,7 @@
 /// toward weighted nodes if you want. You might, for example, have a node that has more memory capacity
 /// or a larger disk, and want to store more items there.
 use crate::hashes::{ConsistentHasher, DefaultHasher};
-use crate::{EndOfLine, HasId, HashRing};
+use crate::{EndOfLine, HasId, HashRing, validate_weight};
 
 /// A rendezvous hash ring implementation with support for weighted nodes.
 #[derive(Debug)]
@@ -107,14 +107,6 @@ where
         }
 
         Err(EndOfLine::NotFound { id: id.to_string() })
-    }
-}
-
-fn validate_weight(weight: f64) -> Result<(), EndOfLine> {
-    if weight.is_finite() && weight > 0.0 {
-        Ok(())
-    } else {
-        Err(EndOfLine::InvalidWeight)
     }
 }
 

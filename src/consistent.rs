@@ -301,6 +301,21 @@ mod tests {
     }
 
     #[test]
+    fn invalid_weights_are_rejected_though_weights_are_ignored() {
+        let node = || -> Box<dyn HasId> { Box::new(MockResource { name: "node".into() }) };
+        let mut ring = ConsistentRing::new();
+        for weight in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(matches!(
+                ring.add_weighted(node(), weight),
+                Err(crate::EndOfLine::InvalidWeight)
+            ));
+            assert!(ring.is_empty());
+        }
+        ring.add_weighted(node(), 64.0).expect("valid weight");
+        assert_eq!(ring.resource_count(), 1);
+    }
+
+    #[test]
     #[should_panic(expected = "replica count must be nonzero")]
     fn zero_replicas_are_rejected() {
         ConsistentRing::new_with_replica_count(0);

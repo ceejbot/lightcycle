@@ -48,11 +48,13 @@ pub trait HashRing {
     /// Is the hashring empty?
     fn is_empty(&self) -> bool;
 
-    /// Add a new resource with a specific weight. For algorithms that don't support weighting,
-    /// the weight is ignored and this behaves like `add()`. Rendezvous rings return
-    /// [`LightCycleError::InvalidWeight`] without modifying the ring unless the weight is finite and positive.
-    fn add_weighted(&mut self, resource: Self::Resource, _weight: f64) -> Result<(), EndOfLine> {
-        // Default implementation ignores weight - used by ConsistentRing
+    /// Add a new resource with a specific weight. Every ring returns
+    /// [`LightCycleError::InvalidWeight`] without modifying itself unless the weight is finite and
+    /// positive. Algorithms that don't support weighting then ignore the weight and behave like `add()`.
+    fn add_weighted(&mut self, resource: Self::Resource, weight: f64) -> Result<(), EndOfLine> {
+        // Used by ConsistentRing. The weight is checked though unused, so that code generic over
+        // rings sees the same contract from each.
+        validate_weight(weight)?;
         self.add(resource);
         Ok(())
     }
@@ -66,10 +68,18 @@ pub trait HashRing {
     }
 }
 
+pub(crate) fn validate_weight(weight: f64) -> Result<(), EndOfLine> {
+    if weight.is_finite() && weight > 0.0 {
+        Ok(())
+    } else {
+        Err(EndOfLine::InvalidWeight)
+    }
+}
+
 /// Errors returned by hash ring operations.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum LightCycleError {
-    /// Rendezvous weights must be finite and strictly positive.
+    /// Weights must be finite and strictly positive.
     #[error("Weight must be finite and positive")]
     InvalidWeight,
     /// The named resource is not present in the ring.

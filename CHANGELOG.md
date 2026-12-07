@@ -12,7 +12,7 @@ Clients that share a ring must agree on where every key lives. When a release li
 
 ### Breaking API changes
 
-- `HashRing::add_weighted` returns `Result<(), LightCycleError>`.
+- `HashRing::add_weighted` returns `Result<(), LightCycleError>`. Every ring rejects a weight that is not finite and positive, including `ConsistentRing`, which otherwise ignores weights.
 - `LightCycleError` has a new variant, `InvalidWeight`.
 - `ConsistentRing::new_with_replica_count` and `ConsistentRing::new_with_hasher_and_replicas` panic when the replica count is zero.
 
