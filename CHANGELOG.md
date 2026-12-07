@@ -8,7 +8,7 @@ Clients that share a ring must agree on where every key lives. When a release li
 
 - `ConsistentRing` lookups above the highest replica wrap to the lowest replica. They used to go to the owner of the highest replica.
 - `ConsistentRing` replica positions hash `id:index`. They used to hash the ID and the index run together, so `cache-1` replica 10 and `cache-11` replica 0 shared a position. This reassigns keys throughout the ring, not only at wraparound.
-- `RendezvousRing` placement is unchanged.
+- `RendezvousRing` placement is unchanged, except in rings whose weights were small or large enough to hit the scoring bug listed under Fixed.
 
 ### Breaking API changes
 
@@ -20,3 +20,4 @@ Clients that share a ring must agree on where every key lives. When a release li
 
 - Two `ConsistentRing` replicas at the same position no longer overwrite each other, and removing one resource no longer removes the other's replica. A tie goes to the lowest resource ID, whatever the insertion order.
 - `RendezvousRing` rejects a weight that is not finite and positive, in both `add_weighted` and `update_weight`, and leaves the ring unchanged.
+- `RendezvousRing` placement depends only on the ratios between weights, not their scale. Weights around 0.001 and below, or around 1e15 and above, used to make nodes tie, and a tie went to the earliest-added node: two nodes with equal weights of 0.001 split keys 61/39. Rings with such weights will see keys move to where the weights say they belong.

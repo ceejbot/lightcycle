@@ -1,10 +1,12 @@
 //! The rendezvous hash data structure.
 //!
-//! The rendezvous hashing algorithm (also known as Highest Random Weight)
-/// assigns each key to the node with the highest `hash(key + node_id) * weight` value.
-/// This distributes the keys fairly by default while allowing you to bias the distribution
-/// toward weighted nodes if you want. You might, for example, have a node that has more memory capacity
-/// or a larger disk, and want to store more items there.
+//! The rendezvous hashing algorithm (also known as Highest Random Weight) hashes each key
+//! together with each node's ID and assigns the key to the node with the highest score, where
+//! the score is `ln(hash) / weight` for a hash normalized to `[0, 1]`. A node then wins a
+//! share of keys proportional to its weight. This distributes the keys fairly by default while
+//! allowing you to bias the distribution toward weighted nodes if you want. You might, for
+//! example, have a node that has more memory capacity or a larger disk, and want to store more
+//! items there. Only the ratios between weights matter, not their scale.
 use crate::hashes::{ConsistentHasher, DefaultHasher};
 use crate::{EndOfLine, HasId, HashRing, validate_weight};
 
@@ -49,30 +51,27 @@ where
     }
 
     fn locate(&self, id: &str) -> Option<&Self::Resource> {
-        if self.resources.is_empty() {
-            return None;
-        }
-
-        let mut best_node: Option<&Box<dyn HasId>> = None;
-        let mut best_score = f64::NEG_INFINITY;
+        let mut best: Option<(f64, &Self::Resource)> = None;
 
         for (resource, weight) in &self.resources {
-            // Rendezvous algorithm: hash(key + node_id) * weight
             let combined_key = format!("{}{}", id, resource.id());
             let hash_value = self.algorithm.hash(combined_key.as_bytes());
 
-            // Normalize hash to [0,1] then apply weight using power scaling
-            // This uses the weighted rendezvous hashing approach: hash^(1/weight)
+            // Weighted rendezvous ranks nodes by hash^(1/weight) for a hash normalized to [0, 1].
+            // We compare the logarithm of that instead. It ranks the same way, but the power
+            // underflows to 0.0 for small weights and rounds to 1.0 for large ones, and every
+            // node stuck at either end ties.
             let normalized_hash = hash_value as f64 / u64::MAX as f64;
-            let score = normalized_hash.powf(1.0 / weight);
+            let score = normalized_hash.ln() / weight;
 
-            if score > best_score {
-                best_score = score;
-                best_node = Some(resource);
+            // A score can be negative infinity (a hash of zero), so the first node has to win
+            // without being compared. Ties go to the earliest-added node.
+            if best.is_none_or(|(best_score, _)| score > best_score) {
+                best = Some((score, resource));
             }
         }
 
-        best_node
+        best.map(|(_, resource)| resource)
     }
 
     fn resource_count(&self) -> usize {
@@ -338,6 +337,29 @@ mod tests {
 
         // Heavy should get significantly more keys
         assert!(heavy_count > light_count * 5);
+    }
+
+    #[test]
+    fn placement_depends_on_weight_ratios_not_scale() {
+        // Scaling by a power of two is exact in floating point, so every key must stay put.
+        let place = |scale: f64| -> Vec<String> {
+            let mut ring = RendezvousRing::new();
+            for (name, weight) in [("one", 1.0), ("two", 2.0), ("four", 4.0)] {
+                ring.add_weighted(Box::new(MockResource { name: name.into() }), weight * scale)
+                    .expect("valid weight");
+            }
+            (0..2000)
+                .map(|i| ring.locate(&format!("key-{i}")).expect("nonempty ring").id().to_owned())
+                .collect()
+        };
+
+        let unscaled = place(1.0);
+        for exponent in [-500, -40, -10, 10, 40, 500] {
+            assert_eq!(place(2f64.powi(exponent)), unscaled, "weights scaled by 2^{exponent}");
+        }
+
+        let wins = |name: &str| unscaled.iter().filter(|owner| *owner == name).count();
+        assert!(wins("one") < wins("two") && wins("two") < wins("four"));
     }
 
     #[test]

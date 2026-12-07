@@ -149,7 +149,7 @@ let replicas = ring.replica_count();
 
 ### RendezvousRing Specific
 
-Weights must be finite and greater than zero. `add_weighted` and `update_weight` return `LightCycleError::InvalidWeight` for anything else and leave the ring unchanged. To take a node out of rotation, remove it instead of assigning zero weight.
+Weights must be finite and greater than zero. Only the ratios between them matter, not their scale. `add_weighted` and `update_weight` return `LightCycleError::InvalidWeight` for anything else and leave the ring unchanged. To take a node out of rotation, remove it instead of assigning zero weight.
 
 ```rust
 // Get current weight of a resource
