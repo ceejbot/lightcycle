@@ -97,19 +97,22 @@ fn test_weighted_distribution<H: ConsistentHasher>(hasher: H) -> f64 {
             id: "light".to_string(),
         }),
         1.0,
-    );
+    )
+    .expect("valid weight");
     ring.add_weighted(
         Box::new(TestNode {
             id: "medium".to_string(),
         }),
         5.0,
-    );
+    )
+    .expect("valid weight");
     ring.add_weighted(
         Box::new(TestNode {
             id: "heavy".to_string(),
         }),
         10.0,
-    );
+    )
+    .expect("valid weight");
 
     // Map many keys
     let mut counts: HashMap<String, usize> = HashMap::new();

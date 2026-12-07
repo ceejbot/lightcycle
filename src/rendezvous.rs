@@ -40,7 +40,7 @@ where
 
     fn add(&mut self, item: Self::Resource) {
         // Default weight of 1.0 for unweighted adds
-        self.add_weighted(item, 1.0);
+        self.insert_resource(item, 1.0);
     }
 
     fn remove(&mut self, resource: &Self::Resource) {
@@ -64,11 +64,7 @@ where
             // Normalize hash to [0,1] then apply weight using power scaling
             // This uses the weighted rendezvous hashing approach: hash^(1/weight)
             let normalized_hash = hash_value as f64 / u64::MAX as f64;
-            let score = if *weight > 0.0 {
-                normalized_hash.powf(1.0 / weight)
-            } else {
-                f64::NEG_INFINITY // Invalid weight
-            };
+            let score = normalized_hash.powf(1.0 / weight);
 
             if score > best_score {
                 best_score = score;
@@ -93,17 +89,14 @@ where
         self.resources.is_empty()
     }
 
-    fn add_weighted(&mut self, resource: Self::Resource, weight: f64) {
-        let id = resource.id().to_string();
-
-        // Remove any existing resource with the same ID first
-        self.resources.retain(|(res, _)| res.id() != id);
-
-        // Add the new resource with its weight
-        self.resources.push((resource, weight));
+    fn add_weighted(&mut self, resource: Self::Resource, weight: f64) -> Result<(), EndOfLine> {
+        validate_weight(weight)?;
+        self.insert_resource(resource, weight);
+        Ok(())
     }
 
     fn update_weight(&mut self, resource: &Self::Resource, weight: f64) -> Result<(), EndOfLine> {
+        validate_weight(weight)?;
         let id = resource.id();
 
         for (res, current_weight) in &mut self.resources {
@@ -114,6 +107,14 @@ where
         }
 
         Err(EndOfLine::NotFound { id: id.to_string() })
+    }
+}
+
+fn validate_weight(weight: f64) -> Result<(), EndOfLine> {
+    if weight.is_finite() && weight > 0.0 {
+        Ok(())
+    } else {
+        Err(EndOfLine::InvalidWeight)
     }
 }
 
@@ -134,6 +135,11 @@ where
             resources: Vec::new(),
             algorithm: hasher,
         }
+    }
+
+    fn insert_resource(&mut self, resource: Box<dyn HasId>, weight: f64) {
+        self.resources.retain(|(res, _)| res.id() != resource.id());
+        self.resources.push((resource, weight));
     }
 
     /// Get the hash algorithm name for diagnostics
@@ -320,8 +326,8 @@ mod tests {
         };
 
         // Add with different weights
-        ring.add_weighted(Box::new(light.clone()), 1.0);
-        ring.add_weighted(Box::new(heavy.clone()), 10.0);
+        ring.add_weighted(Box::new(light.clone()), 1.0).expect("valid weight");
+        ring.add_weighted(Box::new(heavy.clone()), 10.0).expect("valid weight");
 
         // Count distribution
         let mut light_count = 0;
@@ -343,6 +349,31 @@ mod tests {
     }
 
     #[test]
+    fn invalid_weights_do_not_insert_replace_or_update() {
+        let node = || -> Box<dyn HasId> { Box::new(MockResource { name: "node".into() }) };
+        for weight in [0.0, -0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut ring = RendezvousRing::new();
+            assert!(matches!(
+                ring.add_weighted(node(), weight),
+                Err(EndOfLine::InvalidWeight)
+            ));
+            assert!(ring.is_empty());
+            ring.add(node());
+            assert!(matches!(
+                ring.add_weighted(node(), weight),
+                Err(EndOfLine::InvalidWeight)
+            ));
+            assert!(matches!(
+                ring.update_weight(&node(), weight),
+                Err(EndOfLine::InvalidWeight)
+            ));
+            assert_eq!(ring.resource_count(), 1);
+            assert_eq!(ring.get_weight(node().as_ref()), Some(1.0));
+            assert_eq!(ring.locate("key").expect("original resource").id(), "node");
+        }
+    }
+
+    #[test]
     fn rendezvous_hash_weight_updates() {
         let mut ring = RendezvousRing::new();
 
@@ -352,7 +383,8 @@ mod tests {
         let boxed_resource: Box<dyn HasId> = Box::new(resource.clone());
 
         // Add with initial weight
-        ring.add_weighted(Box::new(resource.clone()), 5.0);
+        ring.add_weighted(Box::new(resource.clone()), 5.0)
+            .expect("valid weight");
         assert_eq!(ring.get_weight(boxed_resource.as_ref()), Some(5.0));
 
         // Update weight

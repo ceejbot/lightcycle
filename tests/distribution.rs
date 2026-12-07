@@ -465,9 +465,12 @@ fn weighted_distribution_accuracy() {
     let mut ring = RendezvousRing::new();
 
     // Add nodes with 1:2:4 weight ratio
-    ring.add_weighted(Box::new(TestNode::new("node-1")), 1.0);
-    ring.add_weighted(Box::new(TestNode::new("node-2")), 2.0);
-    ring.add_weighted(Box::new(TestNode::new("node-4")), 4.0);
+    ring.add_weighted(Box::new(TestNode::new("node-1")), 1.0)
+        .expect("valid weight");
+    ring.add_weighted(Box::new(TestNode::new("node-2")), 2.0)
+        .expect("valid weight");
+    ring.add_weighted(Box::new(TestNode::new("node-4")), 4.0)
+        .expect("valid weight");
 
     let key_count = 10_000;
     let mut distribution = std::collections::HashMap::new();
@@ -518,7 +521,8 @@ fn weighted_distribution_chi_squared() {
 
     // Add weighted nodes
     for (i, &weight) in weights.iter().enumerate() {
-        ring.add_weighted(Box::new(TestNode::new(format!("node-{}", i))), weight);
+        ring.add_weighted(Box::new(TestNode::new(format!("node-{}", i))), weight)
+            .expect("valid weight");
     }
 
     let key_count = 10_000;
@@ -582,7 +586,7 @@ fn rendezvous_vs_consistent_distribution() {
     for i in 0..node_count {
         let node_id = format!("node-{}", i);
         consistent_ring.add(Box::new(TestNode::new(node_id.clone())));
-        rendezvous_ring.add_weighted(Box::new(TestNode::new(node_id)), 1.0); // Equal weights
+        rendezvous_ring.add(Box::new(TestNode::new(node_id))); // Equal weights
     }
 
     // Compare distributions
@@ -648,7 +652,7 @@ fn performance_comparison() {
         // Setup RendezvousRing
         let mut rendezvous_ring = RendezvousRing::new();
         for i in 0..node_count {
-            rendezvous_ring.add_weighted(Box::new(TestNode::new(format!("node-{}", i))), 1.0);
+            rendezvous_ring.add(Box::new(TestNode::new(format!("node-{}", i))));
         }
 
         // Performance test for ConsistentRing
@@ -700,7 +704,7 @@ fn test_rendezvous_memory_efficiency() {
     // RendezvousRing without replicas
     let mut rendezvous_ring = RendezvousRing::new();
     for i in 0..node_count {
-        rendezvous_ring.add_weighted(Box::new(TestNode::new(format!("node-{}", i))), 1.0);
+        rendezvous_ring.add(Box::new(TestNode::new(format!("node-{}", i))));
     }
 
     println!(

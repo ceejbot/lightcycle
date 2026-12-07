@@ -49,23 +49,29 @@ pub trait HashRing {
     fn is_empty(&self) -> bool;
 
     /// Add a new resource with a specific weight. For algorithms that don't support weighting,
-    /// the weight is ignored and this behaves like `add()`.
-    fn add_weighted(&mut self, resource: Self::Resource, _weight: f64) {
+    /// the weight is ignored and this behaves like `add()`. Rendezvous rings return
+    /// [`LightCycleError::InvalidWeight`] without modifying the ring unless the weight is finite and positive.
+    fn add_weighted(&mut self, resource: Self::Resource, _weight: f64) -> Result<(), EndOfLine> {
         // Default implementation ignores weight - used by ConsistentRing
         self.add(resource);
+        Ok(())
     }
 
     /// Update the weight of an existing resource. Returns an error if the resource is not found
-    /// or if the implementation doesn't support weight updates.
+    /// or if the implementation doesn't support weight updates. Rendezvous rings require a finite,
+    /// positive weight; on error the existing weight is unchanged.
     fn update_weight(&mut self, _resource: &Self::Resource, _weight: f64) -> Result<(), EndOfLine> {
         // Default implementation returns error - used by ConsistentRing
         Err(EndOfLine::WeightsUnsupported)
     }
 }
 
-/// We only have two errors, so let's define them right here.
+/// Errors returned by hash ring operations.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum LightCycleError {
+    /// Rendezvous weights must be finite and strictly positive.
+    #[error("Weight must be finite and positive")]
+    InvalidWeight,
     /// The named resource is not present in the ring.
     #[error("Resource {id} not found")]
     NotFound { id: String },

@@ -258,9 +258,9 @@ fn main() -> Result<()> {
 
     demonstrate_consistent_ring(&caches);
     println!();
-    demonstrate_rendezvous_ring(&caches);
+    demonstrate_rendezvous_ring(&caches)?;
     println!();
-    compare_distributions(&caches);
+    compare_distributions(&caches)?;
 
     Ok(())
 }
@@ -289,13 +289,13 @@ fn demonstrate_consistent_ring(caches: &[CacheNode]) {
     }
 }
 
-fn demonstrate_rendezvous_ring(caches: &[CacheNode]) {
+fn demonstrate_rendezvous_ring(caches: &[CacheNode]) -> Result<()> {
     println!("=== RendezvousRing (Weighted Rendezvous Hashing) ===");
 
     let mut rendezvous_ring = RendezvousRing::new();
     for cache in caches {
         // Weight by capacity - bigger caches get more load
-        rendezvous_ring.add_weighted(Box::new(cache.clone()), cache.capacity_gb as f64);
+        rendezvous_ring.add_weighted(Box::new(cache.clone()), cache.capacity_gb as f64)?;
     }
 
     println!("✓ Weighted distribution based on cache capacity");
@@ -312,9 +312,10 @@ fn demonstrate_rendezvous_ring(caches: &[CacheNode]) {
         let percentage = (*count as f64 / 10.0).round();
         println!("  {}: {} keys (~{}%)", cache_id, count, percentage);
     }
+    Ok(())
 }
 
-fn compare_distributions(caches: &[CacheNode]) {
+fn compare_distributions(caches: &[CacheNode]) -> Result<()> {
     println!("=== Algorithm Comparison ===");
 
     // Use generic function to show both work with same interface
@@ -323,7 +324,7 @@ fn compare_distributions(caches: &[CacheNode]) {
 
     for cache in caches {
         consistent_ring.add(Box::new(cache.clone()));
-        rendezvous_ring.add_weighted(Box::new(cache.clone()), cache.capacity_gb as f64);
+        rendezvous_ring.add_weighted(Box::new(cache.clone()), cache.capacity_gb as f64)?;
     }
 
     println!("Memory usage:");
@@ -342,4 +343,5 @@ fn compare_distributions(caches: &[CacheNode]) {
     if let Some(node) = rendezvous_ring.locate(test_key) {
         println!("  RendezvousRing: '{}' -> {}", test_key, node.id());
     }
+    Ok(())
 }

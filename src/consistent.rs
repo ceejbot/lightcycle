@@ -76,6 +76,10 @@ impl ConsistentRing {
         Self::default()
     }
 
+    /// Create a ring with `replicas` positions per resource.
+    ///
+    /// # Panics
+    /// Panics if `replicas` is zero.
     pub fn new_with_replica_count(replicas: usize) -> Self {
         Self::new_with_hasher_and_replicas(DefaultHasher::new(), replicas)
     }
@@ -89,7 +93,12 @@ where
         Self::new_with_hasher_and_replicas(hasher, 4)
     }
 
+    /// Create a ring with a custom hasher and `replicas` positions per resource.
+    ///
+    /// # Panics
+    /// Panics if `replicas` is zero.
     pub fn new_with_hasher_and_replicas(hasher: H, replicas: usize) -> Self {
+        assert!(replicas > 0, "replica count must be nonzero");
         Self {
             replicas,
             resources: HashMap::new(),
@@ -279,6 +288,18 @@ mod tests {
             ring.remove("node1").expect("last owner");
             assert!(ring.is_empty());
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "replica count must be nonzero")]
+    fn zero_replicas_are_rejected() {
+        ConsistentRing::new_with_replica_count(0);
+    }
+
+    #[test]
+    #[should_panic(expected = "replica count must be nonzero")]
+    fn zero_replicas_with_custom_hasher_are_rejected() {
+        ConsistentRing::new_with_hasher_and_replicas(FirstByteHasher, 0);
     }
 
     #[test]

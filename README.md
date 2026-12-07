@@ -80,8 +80,8 @@ fn weighted_distribution() {
     let large = CacheNode { name: "cache-large".into(), capacity_gb: 64.0 };
 
     // Weight by capacity - larger cache gets proportionally more keys
-    ring.add_weighted(Box::new(small.clone()), 8.0);
-    ring.add_weighted(Box::new(large.clone()), 64.0);
+    ring.add_weighted(Box::new(small.clone()), 8.0).expect("positive capacity");
+    ring.add_weighted(Box::new(large.clone()), 64.0).expect("positive capacity");
 
     // Keys will be distributed proportional to weights
     for key in ["session:1", "session:2", "session:3"] {
@@ -123,7 +123,7 @@ let mut ring = ConsistentRing::new();  // or RendezvousRing::new()
 ring.add(Box::new(resource));
 
 // Add with weight (RendezvousRing only, ConsistentRing ignores weight)
-ring.add_weighted(Box::new(resource), weight);
+ring.add_weighted(Box::new(resource), weight)?;
 
 // Find resource for a key
 let resource = ring.locate("some-key");
@@ -140,7 +140,7 @@ ring.update_weight(&resource, new_weight);
 **Routing compatibility:** Lookups above the highest replica now wrap to the lowest replica. Replica positions also now hash `id:index` instead of concatenating the ID and index. This can reassign keys throughout the ring, not just at wraparound. Coordinate upgrades across clients that share a ring, and plan to migrate persistent shards or repopulate caches. Rendezvous placement is unaffected.
 
 ```rust
-// Create with custom replica count (default is 4)
+// Create with custom replica count (default is 4; zero panics)
 let ring = ConsistentRing::new_with_replica_count(100);
 
 // Get replica count
@@ -148,6 +148,8 @@ let replicas = ring.replica_count();
 ```
 
 ### RendezvousRing Specific
+
+Weights must be finite and greater than zero. `add_weighted` now returns a `Result`, like `update_weight`; both return `LightCycleError::InvalidWeight` without changing the ring for an invalid weight. To take a node out of rotation, remove it instead of assigning zero weight.
 
 ```rust
 // Get current weight of a resource
