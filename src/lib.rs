@@ -77,7 +77,10 @@ pub(crate) fn validate_weight(weight: f64) -> Result<(), EndOfLine> {
 }
 
 /// Errors returned by hash ring operations.
+///
+/// More variants may arrive in a minor release, so a `match` on this needs a wildcard arm.
 #[derive(Debug, Clone, thiserror::Error)]
+#[non_exhaustive]
 pub enum LightCycleError {
     /// Weights must be finite and strictly positive.
     #[error("Weight must be finite and positive")]
