@@ -238,26 +238,36 @@ mod tests {
             .expect("everything should have a home of some kind");
         assert_eq!(location.id(), "apple");
 
-        for f in fruit_iter {
+        for f in fruit_iter.by_ref().take(2) {
             ring.add(Box::new(f));
+        }
+        let keys: Vec<String> = (0..200).map(|i| format!("nom {i}")).collect();
+        let before: Vec<String> = keys
+            .iter()
+            .map(|key| ring.locate(key).expect("everything should have a home").id().to_owned())
+            .collect();
+
+        let newcomers: Vec<MockResource> = fruit_iter.collect();
+        for f in &newcomers {
+            ring.add(Box::new(f.clone()));
         }
 
         assert_eq!(ring.len(), FRUITS.len() * 2);
         assert_eq!(ring.resource_count(), FRUITS.len());
 
-        let location = ring
-            .locate("nom nom nom")
-            .expect("everything should have a home of some kind");
-        assert!(FRUITS.iter().any(|f| f == location.id()));
-
-        // These tests just verify consistent hashing works, not specific values
-        let location2 = ring
-            .locate("asdfasdfasdfsafasdf")
-            .expect("everything should have a home of some kind");
-        assert!(FRUITS.iter().any(|f| f == location2.id()));
-
-        let location3 = ring.locate("1").expect("everything should have a home of some kind");
-        assert!(FRUITS.iter().any(|f| f == location3.id()));
+        // Exact owners depend on the hasher. This does not: a key stays put or moves to a newcomer.
+        let mut moved = 0;
+        for (key, old_owner) in keys.iter().zip(&before) {
+            let owner = ring.locate(key).expect("everything should have a home").id();
+            if owner != old_owner {
+                moved += 1;
+                assert!(
+                    newcomers.iter().any(|f| f.name == owner),
+                    "{key} moved from {old_owner} to {owner}, which was already in the ring"
+                );
+            }
+        }
+        assert!(moved > 0, "newcomers should take over some keys");
     }
 
     #[test]
