@@ -7,15 +7,14 @@ description = "Consistent and rendezvous hash rings with optimized hash function
 readme = "README.md"
 license = "Parity-7.0.0"
 repository = "https://github.com/ceejbot/lightcycle"
-homepage = "https://github.com/ceejbot/lightcycle"
 
 [features]
 default = ["hash-murmur3"]
-hash-blake3 = ["blake3"]  # Cryptographic option
+hash-blake3 = ["blake3"]        # Cryptographic option
 hash-metrohash = ["metrohash"]  # High-quality distribution
-hash-murmur3 = ["murmurs"]  # Best overall for rendezvous hashing
+hash-murmur3 = ["murmurs"]      # Best overall for rendezvous hashing
 hash-rapidhash = ["rapidhash"]  # Best weighted accuracy (quality & fast variants)
-hash-xxhash = ["xxhash-rust"]  # Fastest option
+hash-xxhash = ["xxhash-rust"]   # Fastest option
 murmurs = ["dep:murmurs"]
 
 [dependencies]
