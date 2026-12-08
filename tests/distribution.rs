@@ -678,15 +678,14 @@ fn performance_comparison() {
             node_count, consistent_time, rendezvous_time, ratio
         );
 
-        // For small node counts, performance should be similar
-        if node_count <= 50 {
-            assert!(
-                ratio <= 10.0,
-                "RendezvousRing should be reasonable for {} nodes, got {:.2}x slower",
-                node_count,
-                ratio
-            );
-        }
+        // A rendezvous lookup hashes once per node and a consistent lookup hashes once, so the
+        // ratio approaches the node count as the hash gets more expensive. The bound follows
+        // that shape, with slack for noisy machines, so it holds for every hasher.
+        let limit = 2.0 * node_count as f64;
+        assert!(
+            ratio <= limit,
+            "RendezvousRing should cost at most {limit}x for {node_count} nodes, got {ratio:.2}x slower"
+        );
     }
 }
 

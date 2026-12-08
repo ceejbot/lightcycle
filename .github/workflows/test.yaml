@@ -4,6 +4,8 @@ on:
         branches: ["latest"]
         paths:
             - src/**
+            - tests/**
+            - examples/**
             - Cargo.toml
             - .github/workflows/test.yaml
     pull_request:
@@ -76,6 +78,60 @@ jobs:
               with:
                   name: coverage-report
                   path: lcov.info
+
+    # The test job above covers the default feature set. This one covers the rest: every
+    # hasher at once, which is the only build that runs all the routing goldens, and each
+    # non-default hasher alone, where it becomes DefaultHasher.
+    features:
+        name: features (${{ matrix.name }})
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - name: all
+                      flags: --all-features
+                    - name: xxhash
+                      flags: --no-default-features --features hash-xxhash
+                    - name: rapidhash
+                      flags: --no-default-features --features hash-rapidhash
+                    - name: metrohash
+                      flags: --no-default-features --features hash-metrohash
+                    - name: blake3
+                      flags: --no-default-features --features hash-blake3
+        steps:
+            - name: checkout
+              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+              with:
+                persist-credentials: false
+
+            - name: sccache-cache
+              uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696
+
+            - name: Install Rust toolchain
+              uses: actions-rust-lang/setup-rust-toolchain@46268bd060767258de96ed93c1251119784f2ab6
+              with:
+                  toolchain: stable
+                  components: clippy
+                  cache-directories: |
+                      ~/.cargo/registry
+                      ~/.cargo/bin
+                      target
+
+            - name: consult Clippy
+              run: cargo clippy --all-targets ${{ matrix.flags }}
+
+            - name: Install cargo-nextest
+              shell: bash
+              run: |
+                  if [[ -z $(which cargo-nextest) ]]; then
+                    curl -sL https://get.nexte.st/latest/linux -o nextest.tgz
+                    tar xfz nextest.tgz
+                    mv cargo-nextest /home/runner/.cargo/bin
+                  fi
+
+            - name: run the tests
+              run: cargo nextest run ${{ matrix.flags }}
 
     fmt:
         name: formatting check
