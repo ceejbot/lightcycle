@@ -1,8 +1,10 @@
 //! The rendezvous hash data structure.
 //!
-//! The rendezvous hashing algorithm (also known as Highest Random Weight) hashes each key
-//! together with each node's ID and assigns the key to the node with the highest score, where
-//! the score is `ln(hash) / weight` for a hash normalized to `[0, 1]`. A node then wins a
+//! The rendezvous hashing algorithm (also known as Highest Random Weight) gives each key a
+//! pseudo-random value on every node and assigns the key to the node with the highest score,
+//! where the score is `ln(value) / weight` for a value normalized to `[0, 1]`. The value comes
+//! from mixing the key's hash with a hash of the node's ID, so a lookup hashes the key once
+//! however many nodes there are. A node then wins a
 //! share of keys proportional to its weight. This distributes the keys fairly by default while
 //! allowing you to bias the distribution toward weighted nodes if you want. You might, for
 //! example, have a node that has more memory capacity or a larger disk, and want to store more
@@ -10,9 +12,141 @@
 use crate::hashes::{ConsistentHasher, DefaultHasher};
 use crate::{EndOfLine, HasId, HashRing, validate_weight};
 
-/// Sits between the key and the node ID in the bytes we hash. No UTF-8 string contains 0xFF,
-/// so two different (key, node) pairs never hash the same bytes.
-const KEY_NODE_SEPARATOR: u8 = 0xFF;
+/// Appended to a node ID before it is hashed. No UTF-8 string contains 0xFF, so a key never
+/// hashes the same bytes as a node ID, and a key that happens to equal one scores like any other.
+const NODE_ID_SUFFIX: u8 = 0xFF;
+
+/// Turns a key's hash and a node's hash into the value that key scores on that node.
+///
+/// The XOR alone would not do: flipping one bit of the node hash would flip one bit of every
+/// key's value. The rest is the splitmix64 finalizer, a bijection in which every input bit
+/// reaches every output bit, so each node sees an unrelated ordering of the keys.
+fn mix(key_hash: u64, node_hash: u64) -> u64 {
+    let mut z = key_hash ^ node_hash;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// How far the cheap bound on a score is relaxed toward zero. It has to cover the rounding in
+/// the bound and in the score, and any inexactness in `ln`, so that the bound never falls
+/// below the score it stands in for. This is a few million times what those need.
+const BOUND_SLACK: f64 = 1e-9;
+
+/// A resource in the ring, with what a lookup needs kept beside it.
+#[derive(Debug)]
+struct Node {
+    resource: Box<dyn HasId>,
+    weight: f64,
+    /// The hash of the resource's ID, computed once when the resource is added.
+    hash: u64,
+    /// Just under `1 / weight`, for [`Node::score_bound`]. Zero when that reciprocal is not a
+    /// normal number, which makes the bound zero and so never rules the node out.
+    bound_scale: f64,
+}
+
+impl Node {
+    fn new(resource: Box<dyn HasId>, weight: f64, hash: u64) -> Self {
+        let mut node = Self {
+            resource,
+            weight,
+            hash,
+            bound_scale: 0.0,
+        };
+        node.set_weight(weight);
+        node
+    }
+
+    fn set_weight(&mut self, weight: f64) {
+        let reciprocal = 1.0 / weight;
+        self.weight = weight;
+        self.bound_scale = if reciprocal.is_normal() {
+            reciprocal * (1.0 - BOUND_SLACK)
+        } else {
+            0.0
+        };
+    }
+
+    /// This node's value for a key, normalized to [0, 1].
+    fn value(&self, key_hash: u64) -> f64 {
+        mix(key_hash, self.hash) as f64 / u64::MAX as f64
+    }
+
+    /// Weighted rendezvous ranks nodes by value^(1/weight). We compare the logarithm of that
+    /// instead. It ranks the same way, but the power underflows to 0.0 for small weights and
+    /// rounds to 1.0 for large ones, and every node stuck at either end ties.
+    fn score(&self, value: f64) -> f64 {
+        value.ln() / self.weight
+    }
+
+    /// An upper bound on [`Node::score`] that costs a subtraction and a multiplication:
+    /// `ln(v) <= v - 1` for every `v`. The two meet at `v = 1`, which is where winning values
+    /// are, so the bound rules out nearly every node that cannot win.
+    fn score_bound(&self, value: f64) -> f64 {
+        (value - 1.0) * self.bound_scale
+    }
+}
+
+/// Rings this small score every node. Taking a logarithm for each costs less than deciding
+/// which ones to skip.
+const SCORE_ALL_UP_TO: usize = 3;
+
+/// How many nodes at the front of the ring are compared by bound without branching. Which of
+/// the early nodes leads is close to a coin toss, and a mispredicted branch costs more than
+/// the logarithm it would skip. Further along the lead changes rarely and a branch is cheaper.
+/// Both thresholds were set by timing lookups on rings of 2 to 1,000 nodes.
+const HEAD_LEN: usize = 64;
+
+/// The node a key belongs to among `nodes`, with its score: the highest score wins, and a tie
+/// goes to the earliest-added node. Every shortcut here and in `locate` returns exactly what
+/// scoring every node in order would.
+fn lead(nodes: &[Node], key_hash: u64) -> Option<(&Node, f64)> {
+    if nodes.len() <= SCORE_ALL_UP_TO {
+        return lead_by_score(nodes, key_hash, f64::NEG_INFINITY);
+    }
+
+    // Find the node with the highest bound, and the highest bound among the rest. This is
+    // written as selects so that it compiles without branches.
+    let mut leader = nodes.first()?;
+    let mut leader_bound = f64::NEG_INFINITY;
+    let mut rest_bound = f64::NEG_INFINITY;
+    for node in nodes {
+        let bound = node.score_bound(node.value(key_hash));
+        let leads = bound > leader_bound;
+        rest_bound = if leads { leader_bound } else { rest_bound.max(bound) };
+        leader = if leads { node } else { leader };
+        leader_bound = if leads { bound } else { leader_bound };
+    }
+
+    // If the leader's score is at least every other node's bound, no other score can beat it
+    // and none earlier in the ring can tie it. That takes one logarithm. Otherwise the winner
+    // is among the nodes whose bounds reach the leader's score.
+    let leader_score = leader.score(leader.value(key_hash));
+    if rest_bound <= leader_score {
+        return Some((leader, leader_score));
+    }
+    lead_by_score(nodes, key_hash, leader_score)
+}
+
+/// Scores each node in order and keeps the highest, skipping nodes whose bound is below
+/// `floor`. The answer is exact as long as some node scores at least `floor`: a skipped node
+/// scores less than that, so it could neither win nor tie.
+fn lead_by_score(nodes: &[Node], key_hash: u64, floor: f64) -> Option<(&Node, f64)> {
+    // A score can be negative infinity (a value of zero), so the first node scored leads
+    // without being compared.
+    let mut best: Option<(&Node, f64)> = None;
+    for node in nodes {
+        let value = node.value(key_hash);
+        if node.score_bound(value) < floor {
+            continue;
+        }
+        let score = node.score(value);
+        if best.is_none_or(|(_, best_score)| score > best_score) {
+            best = Some((node, score));
+        }
+    }
+    best
+}
 
 /// A rendezvous hash ring implementation with support for weighted nodes.
 #[derive(Debug)]
@@ -20,8 +154,8 @@ pub struct RendezvousRing<H = DefaultHasher>
 where
     H: ConsistentHasher,
 {
-    /// The resources and their weights: (resource, weight)
-    resources: Vec<(Box<dyn HasId>, f64)>,
+    /// The resources, in the order they were added.
+    nodes: Vec<Node>,
     /// The hash function to use for rendezvous hashing
     algorithm: H,
 }
@@ -32,7 +166,7 @@ where
 {
     fn default() -> Self {
         Self {
-            resources: Vec::new(),
+            nodes: Vec::new(),
             algorithm: H::new(),
         }
     }
@@ -51,50 +185,45 @@ where
 
     fn remove(&mut self, resource: &Self::Resource) {
         let id = resource.id();
-        self.resources.retain(|(res, _)| res.id() != id);
+        self.nodes.retain(|node| node.resource.id() != id);
     }
 
     fn locate(&self, id: &str) -> Option<&Self::Resource> {
-        let mut best: Option<(f64, &Self::Resource)> = None;
+        // The only string hash in a lookup. Each node brings the hash it stored when added.
+        let key_hash = self.algorithm.hash(id.as_bytes());
 
-        let mut hashed = id.as_bytes().to_vec();
-        hashed.push(KEY_NODE_SEPARATOR);
-        let prefix_len = hashed.len();
+        let (head, tail) = self.nodes.split_at(self.nodes.len().min(HEAD_LEN));
+        let (mut best, mut best_score) = lead(head, key_hash)?;
 
-        for (resource, weight) in &self.resources {
-            hashed.truncate(prefix_len);
-            hashed.extend_from_slice(resource.id().as_bytes());
-            let hash_value = self.algorithm.hash(&hashed);
-
-            // Weighted rendezvous ranks nodes by hash^(1/weight) for a hash normalized to [0, 1].
-            // We compare the logarithm of that instead. It ranks the same way, but the power
-            // underflows to 0.0 for small weights and rounds to 1.0 for large ones, and every
-            // node stuck at either end ties.
-            let normalized_hash = hash_value as f64 / u64::MAX as f64;
-            let score = normalized_hash.ln() / weight;
-
-            // A score can be negative infinity (a hash of zero), so the first node has to win
-            // without being compared. Ties go to the earliest-added node.
-            if best.is_none_or(|(best_score, _)| score > best_score) {
-                best = Some((score, resource));
+        // Past the head, a node rarely takes the lead, so a branch on its bound predicts well
+        // and skips the logarithm nearly every time. Ties stay with the earlier-added node.
+        for node in tail {
+            let value = node.value(key_hash);
+            if node.score_bound(value) <= best_score {
+                continue;
+            }
+            let score = node.score(value);
+            if score > best_score {
+                best = node;
+                best_score = score;
             }
         }
 
-        best.map(|(_, resource)| resource)
+        Some(&best.resource)
     }
 
     fn resource_count(&self) -> usize {
-        self.resources.len()
+        self.nodes.len()
     }
 
     fn len(&self) -> usize {
         // For rendezvous hashing, length equals resource count (no replicas).
         // This is the simplification over the consistent hash.
-        self.resources.len()
+        self.nodes.len()
     }
 
     fn is_empty(&self) -> bool {
-        self.resources.is_empty()
+        self.nodes.is_empty()
     }
 
     fn add_weighted(&mut self, resource: Self::Resource, weight: f64) -> Result<(), EndOfLine> {
@@ -107,9 +236,9 @@ where
         validate_weight(weight)?;
         let id = resource.id();
 
-        for (res, current_weight) in &mut self.resources {
-            if res.id() == id {
-                *current_weight = weight;
+        for node in &mut self.nodes {
+            if node.resource.id() == id {
+                node.set_weight(weight);
                 return Ok(());
             }
         }
@@ -132,14 +261,18 @@ where
     /// Create a new rendezvous hash ring with a specific algorithm
     pub fn new_with_hasher(hasher: H) -> Self {
         Self {
-            resources: Vec::new(),
+            nodes: Vec::new(),
             algorithm: hasher,
         }
     }
 
     fn insert_resource(&mut self, resource: Box<dyn HasId>, weight: f64) {
-        self.resources.retain(|(res, _)| res.id() != resource.id());
-        self.resources.push((resource, weight));
+        let mut id_bytes = resource.id().as_bytes().to_vec();
+        id_bytes.push(NODE_ID_SUFFIX);
+        let hash = self.algorithm.hash(&id_bytes);
+
+        self.nodes.retain(|node| node.resource.id() != resource.id());
+        self.nodes.push(Node::new(resource, weight, hash));
     }
 
     /// Get the hash algorithm name for diagnostics
@@ -155,17 +288,17 @@ where
     /// Get the weight of a resource, if it exists
     pub fn get_weight(&self, resource: &dyn HasId) -> Option<f64> {
         let id = resource.id();
-        self.resources
+        self.nodes
             .iter()
-            .find(|(res, _)| res.id() == id)
-            .map(|(_, weight)| *weight)
+            .find(|node| node.resource.id() == id)
+            .map(|node| node.weight)
     }
 
     /// List all resources and their weights
     pub fn resources_with_weights(&self) -> Vec<(&dyn HasId, f64)> {
-        self.resources
+        self.nodes
             .iter()
-            .map(|(res, weight)| (res.as_ref(), *weight))
+            .map(|node| (node.resource.as_ref(), node.weight))
             .collect()
     }
 }
@@ -368,26 +501,135 @@ mod tests {
     }
 
     #[test]
-    fn key_and_node_id_do_not_run_together() {
+    fn lookup_hashes_only_the_key() {
         let hasher = RecordingHasher::default();
         let mut ring = RendezvousRing::new_with_hasher(hasher.clone());
         for name in ["c", "bc"] {
             ring.add(Box::new(MockResource { name: name.into() }));
         }
         ring.locate("ab");
-        ring.locate("a");
+        ring.locate("c");
 
-        // Run together, the first and last of these would both be `abc`.
+        // Two adds, each hashing a suffixed node ID. Then two lookups, each hashing its key once,
+        // and the key `c` does not hash the same bytes as the node `c`.
         let hashed = hasher.0.lock().expect("poisoned mutex");
         assert_eq!(
             *hashed,
-            [
-                b"ab\xFFc".to_vec(),
-                b"ab\xFFbc".to_vec(),
-                b"a\xFFc".to_vec(),
-                b"a\xFFbc".to_vec()
-            ]
+            [b"c\xFF".to_vec(), b"bc\xFF".to_vec(), b"ab".to_vec(), b"c".to_vec()]
         );
+    }
+
+    /// Scores every node in order with no shortcuts: the definition `locate` has to match.
+    fn owner_by_definition<'a, H: ConsistentHasher>(ring: &'a RendezvousRing<H>, key: &str) -> Option<&'a str> {
+        let key_hash = ring.algorithm.hash(key.as_bytes());
+        let mut best: Option<(f64, &Node)> = None;
+        for node in &ring.nodes {
+            let value = mix(key_hash, node.hash) as f64 / u64::MAX as f64;
+            let score = value.ln() / node.weight;
+            if best.is_none_or(|(best_score, _)| score > best_score) {
+                best = Some((score, node));
+            }
+        }
+        best.map(|(_, node)| node.resource.id())
+    }
+
+    /// Ring sizes on both sides of every threshold in `locate`.
+    const SIZES: [usize; 8] = [
+        1,
+        SCORE_ALL_UP_TO,
+        SCORE_ALL_UP_TO + 1,
+        HEAD_LEN - 1,
+        HEAD_LEN,
+        HEAD_LEN + 1,
+        HEAD_LEN + 9,
+        2 * HEAD_LEN + 2,
+    ];
+
+    #[test]
+    fn shortcuts_never_change_the_owner() {
+        let weightings: [&[f64]; 6] = [
+            &[1.0],
+            &[1.0, 2.0, 4.0, 0.5, 3.0],
+            &[1.0, 1.0, 1.0, 1.0, 1e6],
+            &[1e-300, 1.0, 1e300],
+            // Weights whose reciprocals overflow, then ones whose reciprocals are subnormal.
+            &[5e-324, 1e-310, 1.0],
+            &[f64::MAX, 1e308, 1.0],
+        ];
+        for size in SIZES {
+            for weights in weightings {
+                let mut ring = RendezvousRing::new();
+                for i in 0..size {
+                    let node = MockResource {
+                        name: format!("node-{i}"),
+                    };
+                    ring.add_weighted(Box::new(node), weights[i % weights.len()])
+                        .expect("valid weight");
+                }
+                for k in 0..500 {
+                    let key = format!("key-{k}");
+                    assert_eq!(
+                        ring.locate(&key).map(|owner| owner.id()),
+                        owner_by_definition(&ring, &key),
+                        "{size} nodes weighted {weights:?}, {key}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Gives every node ID the same hash, so every node has the same value for a key.
+    #[derive(Clone)]
+    struct TiedNodesHasher;
+
+    impl ConsistentHasher for TiedNodesHasher {
+        fn new() -> Self {
+            Self
+        }
+
+        fn hash(&self, bytes: &[u8]) -> u64 {
+            if bytes.last() == Some(&NODE_ID_SUFFIX) {
+                return 42;
+            }
+            // FNV-1a, so that keys differ.
+            bytes.iter().fold(0xCBF2_9CE4_8422_2325, |hash, byte| {
+                (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01B3)
+            })
+        }
+
+        fn name(&self) -> &'static str {
+            "tied-nodes"
+        }
+    }
+
+    fn assert_first_node_wins_everything<H: ConsistentHasher>(hasher: H) {
+        for size in SIZES {
+            let mut ring = RendezvousRing::new_with_hasher(hasher.clone());
+            for i in 0..size {
+                ring.add(Box::new(MockResource {
+                    name: format!("node-{i}"),
+                }));
+            }
+            for k in 0..50 {
+                let owner = ring.locate(&format!("key-{k}")).expect("nonempty ring");
+                assert_eq!(owner.id(), "node-0", "{size} nodes with {}", hasher.name());
+            }
+        }
+    }
+
+    #[test]
+    fn ties_go_to_the_earliest_added_node() {
+        // Every node ties on a finite score.
+        assert_first_node_wins_everything(TiedNodesHasher);
+        // Every hash is 1, so every value is zero and every score is negative infinity.
+        assert_first_node_wins_everything(RecordingHasher::default());
+    }
+
+    #[test]
+    fn mix_is_the_splitmix64_finalizer() {
+        // The first output of splitmix64 seeded with zero: the finalizer applied to its increment.
+        assert_eq!(mix(0x9E37_79B9_7F4A_7C15, 0), 0xE220_A839_7B1D_CDAF);
+        assert_eq!(mix(0, 0x9E37_79B9_7F4A_7C15), 0xE220_A839_7B1D_CDAF);
     }
 
     #[test]

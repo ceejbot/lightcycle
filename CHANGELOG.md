@@ -8,13 +8,17 @@ Clients that share a ring must agree on where every key lives. When a release li
 
 - `ConsistentRing` lookups above the highest replica wrap to the lowest replica. They used to go to the owner of the highest replica.
 - `ConsistentRing` replica positions hash `id:index`. They used to hash the ID and the index run together, so `cache-1` replica 10 and `cache-11` replica 0 shared a position. This reassigns keys throughout the ring, not only at wraparound.
-- `RendezvousRing` hashes the key and the node ID with a separator byte between them. They used to be run together, so key `ab` on node `c` and key `a` on node `bc` hashed the same bytes. This reassigns keys throughout the ring.
+- `RendezvousRing` hashes the key once and each node ID once, then mixes the two hashes for each node. It used to hash the key and the node ID run together, once per node, so key `ab` on node `c` and key `a` on node `bc` hashed the same bytes. This reassigns keys throughout the ring.
 
 ### Breaking API changes
 
 - `HashRing::add_weighted` returns `Result<(), LightCycleError>`. Every ring rejects a weight that is not finite and positive, including `ConsistentRing`, which otherwise ignores weights.
 - `LightCycleError` has a new variant, `InvalidWeight`, and is now `#[non_exhaustive]`: a `match` on it needs a wildcard arm, and later variants will not be breaking changes.
 - `ConsistentRing::new_with_replica_count` and `ConsistentRing::new_with_hasher_and_replicas` panic when the replica count is zero.
+
+### Performance
+
+- `RendezvousRing` lookups hash one string instead of one per node, and take a logarithm only for the nodes that could win. Measured with murmur3, a lookup is roughly 3 times faster on a 3-node ring, 7 times at 10 nodes and 13 times at 100.
 
 ### Fixed
 
