@@ -374,7 +374,7 @@ fn main() {
     let affinity = load_balancer.session_affinity.lock().expect("poisoned mutex");
     let mut server_sessions: HashMap<String, usize> = HashMap::new();
 
-    for (_, server_id) in affinity.iter() {
+    for server_id in affinity.values() {
         *server_sessions.entry(server_id.clone()).or_insert(0) += 1;
     }
 
