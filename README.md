@@ -35,23 +35,6 @@ impl HasId for RedisCacheShard {
         &self.uri
     }
 }
-
-fn distribute_to_shards(shards: Vec<RedisCacheShard>) {
-    // Create a consistent hash ring with custom replica count
-    let mut ring = ConsistentRing::new_with_replica_count(5);
-
-    // Add each cache shard to the ring
-    for cache in shards {
-        ring.add(Box::new(cache));
-    }
-
-    // Find the right shard for some data
-    let key = "user:12345:session";
-    if let Some(shard) = ring.locate(key) {
-        println!("Key '{}' should be stored on shard: {}", key, shard.id());
-        // In real code: shard.client.set(key, data)?;
-    }
-}
 ```
 
 ### Using RendezvousRing (Recognizer) with Weighted Nodes
@@ -169,6 +152,7 @@ let weighted_resources = ring.resources_with_weights();
 The murmur3 hash, as implemented in the [murmurs crate](https://github.com/owengombas/murmurs) is the default hash function in use. It's a fast non-cryptographic hash, which is the category of hash algorithm ideal for this use case. Other algorithms are provided as crate features:
 
 **Hash Function Performance (rendezvous hashing):**
+
 - `murmur3`: Best overall (51ns/op, excellent distribution), default feature
 - `xxhash`: Fastest (40ns/op, good distribution), `features = ["hash-xxhash"]`
 - `rapidhash-fast`: Fast with excellent weighted accuracy (66ns/op, 98.2%), `features = ["hash-rapidhash"]`
