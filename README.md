@@ -94,7 +94,7 @@ fn weighted_distribution() {
 
 ## Choosing Between ConsistentRing and RendezvousRing
 
-Use rendezvouz hashing when:
+Use rendezvous hashing when:
 
 - You're at all uncertain about which to pick
 - You want a weighted distribution based on resource capacity
@@ -117,22 +117,25 @@ Both ring types implement the `HashRing` trait:
 
 ```rust
 // Create a ring
-let mut ring = ConsistentRing::new();  // or RendezvousRing::new()
+let mut ring = RendezvousRing::new();  // or ConsistentRing::new()
 
 // Add resources
-ring.add(Box::new(resource));
+ring.add(Box::new(resource.clone()));
 
 // Add with weight (RendezvousRing uses it; ConsistentRing checks it, then ignores it)
-ring.add_weighted(Box::new(resource), weight)?;
+ring.add_weighted(Box::new(resource.clone()), weight)?;
 
 // Find resource for a key
-let resource = ring.locate("some-key");
+let found = ring.locate("some-key");
+
+// Updating and removing take a boxed resource and match it by ID
+let boxed: Box<dyn HasId> = Box::new(resource);
+
+// Update weight (RendezvousRing only, ConsistentRing returns an error)
+ring.update_weight(&boxed, new_weight)?;
 
 // Remove a resource
-ring.remove(&resource);
-
-// Update weight (RendezvousRing only, ConsistentRing returns error)
-ring.update_weight(&resource, new_weight);
+ring.remove(&boxed);
 ```
 
 ### ConsistentRing Specific
@@ -141,11 +144,13 @@ Each replica sits at the hash of `id:index`. A key belongs to the first replica 
 
 ```rust
 // Create with custom replica count (default is 4; zero panics)
-let ring = ConsistentRing::new_with_replica_count(100);
+let mut ring = ConsistentRing::new_with_replica_count(100);
 
-// Get replica count
-let replicas = ring.replica_count();
+// Remove by ID and get the resource back
+let removed = ring.remove("cache-1").expect("cache-1 is in the ring");
 ```
+
+`ConsistentRing` has its own `remove`, which takes an ID and returns the resource. It shadows the trait method of the same name, so on a `ConsistentRing` you reach the trait's version as `HashRing::remove(&mut ring, &boxed)`. Code that is generic over `HashRing` is unaffected.
 
 ### RendezvousRing Specific
 
@@ -161,7 +166,7 @@ let weighted_resources = ring.resources_with_weights();
 
 ### Hash Functions
 
-The murmur3 hash, as implemented in the [murmurs crate](https://github.com/owengombas/murmurs) is the default hash function in use. It's a fast non-cryptographic hash, which is the category of hash algorithm idea for this use case. Other algorithms are provided as crate features:
+The murmur3 hash, as implemented in the [murmurs crate](https://github.com/owengombas/murmurs) is the default hash function in use. It's a fast non-cryptographic hash, which is the category of hash algorithm ideal for this use case. Other algorithms are provided as crate features:
 
 **Hash Function Performance (rendezvous hashing):**
 - `murmur3`: Best overall (51ns/op, excellent distribution), default feature
