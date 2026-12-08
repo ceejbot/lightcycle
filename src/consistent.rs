@@ -1,5 +1,3 @@
-use std::collections::{BTreeSet, HashMap};
-
 use crate::hashes::{ConsistentHasher, DefaultHasher};
 use crate::{HasId, HashRing};
 
@@ -11,10 +9,14 @@ where
 {
     /// The number of replicas of each resource to insert into the ring. Ring size = replicas * entries.
     replicas: usize,
-    /// The resources we're tracking.
-    resources: HashMap<String, Box<dyn HasId>>,
-    /// Ordered by position, then resource ID and replica index for deterministic ties.
-    hashring: BTreeSet<(u64, String, usize)>,
+    /// The resources we're tracking. A replica names its resource by index into this.
+    resources: Vec<Box<dyn HasId>>,
+    /// The position of every replica on the ring, ascending. Replicas at the same position are
+    /// ordered by resource ID, so the lowest ID wins a tie whatever the insertion order.
+    positions: Vec<u64>,
+    /// For each entry of `positions`, the index in `resources` of the resource it belongs to.
+    /// Kept apart from the positions so that a search reads nothing but positions.
+    owners: Vec<u32>,
     /// The hash function to use
     hasher: H,
 }
@@ -32,14 +34,36 @@ where
     type Resource = Box<dyn HasId>;
 
     fn add(&mut self, resource: Self::Resource) {
-        let id = resource.id();
-
-        for i in 0..self.replicas {
-            let replica = self.replica_entry(id, i);
-            self.hashring.insert(replica);
+        if let Some(index) = self.index_of(resource.id()) {
+            // Same ID, so the same replica positions. Only the resource itself is new.
+            self.resources[index] = resource;
+            return;
         }
 
-        self.resources.insert(id.to_owned(), resource);
+        let owner = u32::try_from(self.resources.len()).expect("a ring holds fewer than 2^32 resources");
+        let id = resource.id();
+        let mut arriving: Vec<u64> = (0..self.replicas).map(|i| self.replica_position(id, i)).collect();
+        arriving.sort_unstable();
+
+        // Merge the arriving replicas into the ring in place, highest first. Each one opens a
+        // gap by sliding the replicas above it up to their final places, so every existing
+        // replica moves at most once, in block copies.
+        let mut unplaced = self.positions.len();
+        let mut free = unplaced + arriving.len();
+        self.positions.resize(free, 0);
+        self.owners.resize(free, owner);
+        for position in arriving.into_iter().rev() {
+            let place = self.place_for(position, id, unplaced);
+            let above = unplaced - place;
+            self.positions.copy_within(place..unplaced, free - above);
+            self.owners.copy_within(place..unplaced, free - above);
+            free -= above + 1;
+            unplaced = place;
+            self.positions[free] = position;
+            self.owners[free] = owner;
+        }
+
+        self.resources.push(resource);
     }
 
     fn remove(&mut self, resource: &Self::Resource) {
@@ -49,13 +73,11 @@ where
     fn locate(&self, id: &str) -> Option<&Self::Resource> {
         let hashed_id = self.hasher.hash(id.as_bytes());
 
-        // The empty string and zero are lower bounds for the tie-breaking fields.
-        let (_, resource_id, _) = self
-            .hashring
-            .range((hashed_id, String::new(), 0)..)
-            .next()
-            .or_else(|| self.hashring.first())?;
-        self.resources.get(resource_id)
+        // The key belongs to the first replica at or after its own position. Past the highest
+        // replica, the clockwise successor is the lowest.
+        let successor = self.positions.partition_point(|position| *position < hashed_id);
+        let owner = self.owners.get(successor).or_else(|| self.owners.first())?;
+        self.resources.get(*owner as usize)
     }
 
     fn resource_count(&self) -> usize {
@@ -63,11 +85,11 @@ where
     }
 
     fn len(&self) -> usize {
-        self.hashring.len()
+        self.positions.len()
     }
 
     fn is_empty(&self) -> bool {
-        self.hashring.is_empty()
+        self.positions.is_empty()
     }
 }
 
@@ -101,23 +123,52 @@ where
         assert!(replicas > 0, "replica count must be nonzero");
         Self {
             replicas,
-            resources: HashMap::new(),
-            hashring: BTreeSet::new(),
+            resources: Vec::new(),
+            positions: Vec::new(),
+            owners: Vec::new(),
             hasher,
         }
     }
 
-    fn replica_entry(&self, id: &str, i: usize) -> (u64, String, usize) {
+    fn replica_position(&self, id: &str, i: usize) -> u64 {
         // The final colon separates even IDs ending in digits from the decimal index.
-        (self.hasher.hash(format!("{id}:{i}").as_bytes()), id.to_owned(), i)
+        self.hasher.hash(format!("{id}:{i}").as_bytes())
+    }
+
+    /// Where a replica at `position` belonging to the resource `id` sorts among the first `len`
+    /// replicas of the ring: after lower positions, and after lower IDs at the same position.
+    fn place_for(&self, position: u64, id: &str, len: usize) -> usize {
+        let positions = &self.positions[..len];
+        let tied_from = positions.partition_point(|other| *other < position);
+        let tied_to = tied_from + positions[tied_from..].partition_point(|other| *other == position);
+        let lower_ids =
+            self.owners[tied_from..tied_to].partition_point(|owner| self.resources[*owner as usize].id() < id);
+        tied_from + lower_ids
+    }
+
+    fn index_of(&self, id: &str) -> Option<usize> {
+        self.resources.iter().position(|resource| resource.id() == id)
     }
 
     fn remove_by_id(&mut self, id: &str) -> Option<Box<dyn HasId>> {
-        let resource = self.resources.remove(id)?;
-        for i in 0..self.replicas {
-            let replica = self.replica_entry(id, i);
-            self.hashring.remove(&replica);
+        let index = self.index_of(id)?;
+        let resource = self.resources.remove(index);
+
+        // Close up over the replicas of the resource that left. Every resource after it moved
+        // down one place, so their replicas follow. The order of what remains is untouched.
+        let gone = u32::try_from(index).expect("a ring holds fewer than 2^32 resources");
+        let mut kept = 0;
+        for replica in 0..self.owners.len() {
+            let owner = self.owners[replica];
+            if owner == gone {
+                continue;
+            }
+            self.positions[kept] = self.positions[replica];
+            self.owners[kept] = owner - u32::from(owner > gone);
+            kept += 1;
         }
+        self.positions.truncate(kept);
+        self.owners.truncate(kept);
         Some(resource)
     }
 
@@ -203,6 +254,90 @@ mod tests {
         }
     }
 
+    /// Seven positions shared by every resource: a replica sits at its index digit.
+    #[derive(Clone)]
+    struct LastByteHasher;
+
+    impl ConsistentHasher for LastByteHasher {
+        fn new() -> Self {
+            Self
+        }
+
+        fn hash(&self, bytes: &[u8]) -> u64 {
+            bytes.last().copied().map_or(0, u64::from)
+        }
+
+        fn name(&self) -> &'static str {
+            "last-byte"
+        }
+    }
+
+    /// Checks every lookup against the definition: a key belongs to the lowest (position, ID)
+    /// at or after its own position, or to the lowest of all when it is past every replica.
+    fn assert_lookups_match_the_definition<H: ConsistentHasher>(ring: &ConsistentRing<H>, ids: &[String]) {
+        let mut replicas: Vec<(u64, &str)> = ids
+            .iter()
+            .flat_map(|id| (0..ring.replicas).map(move |i| (ring.replica_position(id, i), id.as_str())))
+            .collect();
+        replicas.sort();
+        assert_eq!(ring.len(), replicas.len());
+        assert_eq!(ring.resource_count(), ids.len());
+
+        for k in 0..200 {
+            let key = format!("key-{k}");
+            let hashed = ring.hash_key(&key);
+            let expected = replicas
+                .iter()
+                .find(|(position, _)| *position >= hashed)
+                .or(replicas.first())
+                .map(|(_, id)| *id);
+            assert_eq!(
+                ring.locate(&key).map(|owner| owner.id()),
+                expected,
+                "{key} among {} resources with {}",
+                ids.len(),
+                ring.hasher_name()
+            );
+        }
+    }
+
+    fn churn_and_check<H: ConsistentHasher>(hasher: H) {
+        let mut ring = ConsistentRing::new_with_hasher_and_replicas(hasher, 7);
+        let mut ids: Vec<String> = Vec::new();
+        assert_lookups_match_the_definition(&ring, &ids);
+
+        // Arrive in an order that is not ID order, so that ties cannot fall out right by luck.
+        for i in [5, 20, 0, 13, 7, 24, 1, 12, 19, 3, 8, 16, 2, 22, 10] {
+            let name = format!("node-{i}");
+            ring.add(Box::new(MockResource { name: name.clone() }));
+            ids.push(name);
+            assert_lookups_match_the_definition(&ring, &ids);
+        }
+
+        // Leave from the front, the middle and the back of the order they arrived in.
+        for gone in ["node-5", "node-12", "node-10", "node-0"] {
+            ring.remove(gone).expect("it was added");
+            ids.retain(|id| id != gone);
+            assert_lookups_match_the_definition(&ring, &ids);
+        }
+
+        // Adding an ID that is already present replaces the resource and moves nothing.
+        ring.add(Box::new(MockResource { name: "node-3".into() }));
+        assert_lookups_match_the_definition(&ring, &ids);
+
+        ring.add(Box::new(MockResource { name: "node-0".into() }));
+        ids.push("node-0".into());
+        assert_lookups_match_the_definition(&ring, &ids);
+    }
+
+    #[test]
+    fn lookups_match_the_definition_through_churn() {
+        churn_and_check(DefaultHasher::new());
+        // Every replica at one position, then every resource sharing the same seven.
+        churn_and_check(FirstByteHasher);
+        churn_and_check(LastByteHasher);
+    }
+
     #[test]
     fn locations_behave_as_expected() {
         // This test knows about how we generate id hashes.
@@ -276,7 +411,7 @@ mod tests {
         for name in ["node", "node1"] {
             ring.add(Box::new(MockResource { name: name.into() }));
         }
-        assert_ne!(ring.replica_entry("node", 10).0, ring.replica_entry("node1", 0).0);
+        assert_ne!(ring.replica_position("node", 10), ring.replica_position("node1", 0));
         assert_eq!(ring.locate("node:10").expect("replica 10").id(), "node");
         assert_eq!(ring.locate("node1:0").expect("replica 0").id(), "node1");
     }

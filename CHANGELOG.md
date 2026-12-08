@@ -18,6 +18,7 @@ Clients that share a ring must agree on where every key lives. When a release li
 
 ### Performance
 
+- `ConsistentRing` keeps replica positions in a sorted array instead of a tree, and a lookup no longer fetches the resource by ID from a map. Measured with murmur3 at 100 replicas, a lookup is roughly 5 times faster, and a replica takes 12 bytes where it took a tree entry plus its own copy of the resource ID. Routing is unchanged by this. Adding or removing a resource now costs a pass over the ring: building a ring is as fast as before up to a few hundred resources, and slower beyond that (about 3 times slower at 5,000 resources).
 - `RendezvousRing` lookups hash one string instead of one per node, and take a logarithm only for the nodes that could win. Measured with murmur3, a lookup is roughly 3 times faster on a 3-node ring, 7 times at 10 nodes and 13 times at 100.
 
 ### Fixed
